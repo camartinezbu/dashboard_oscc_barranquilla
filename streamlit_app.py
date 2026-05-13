@@ -1,15 +1,17 @@
 from pathlib import Path
+from html import escape
 
 import folium
 import geopandas as gpd
 import pandas as pd
 import streamlit as st
+from folium.features import DivIcon
 from streamlit_folium import st_folium
 
 
-TITLE = "Seguimiento al Homicidio Intencional en Atlántico"
+TITLE = "Seguimiento al Homicidio Intencional en Atlántico 2026"
 DATA_PATH = Path("geo/vector_atlantico.gpkg")
-EXCEL_PATH = Path("data/datos_homicidio.xlsx")
+HOMICIDE_DATA_URL = "https://docs.google.com/spreadsheets/d/1xU94rJdPjOC6vtsk-DjBTm5qn9wZwtkt/export?format=xlsx"
 ALCALDIA_LOGO_PATH = Path("assets/logo_alcaldia_barranquilla.svg")
 GOBERNACION_LOGO_PATH = Path("assets/logo_gobernacion_atlantico.png")
 LAYER_NAME = "mgn_adm_mpio_grafico"
@@ -28,25 +30,10 @@ with logo_right:
     st.image(GOBERNACION_LOGO_PATH, width=LOGO_WIDTH)
 
 
-@st.dialog("Bienvenida", width="medium")
-def show_welcome_message() -> None:
-    st.write(
-        "Bienvenido al tablero de visualización de homicidios del Observatorio de "
-        "Seguridad y Convivencia Ciudadana de la Alcaldía de Barranquilla. En este "
-        "tablero podrá ver un resumen de los registros de homicidio en el año actual "
-        "en comparación con el año anterior."
-    )
-
-
-if "welcome_shown" not in st.session_state:
-    st.session_state.welcome_shown = True
-    show_welcome_message()
-
-
-@st.cache_data
+@st.cache_data(ttl=600)
 def load_boundaries() -> gpd.GeoDataFrame:
     boundaries = gpd.read_file(DATA_PATH, layer=LAYER_NAME).to_crs(epsg=4326)
-    records = pd.read_excel(EXCEL_PATH, sheet_name="Sheet1")
+    records = pd.read_excel(HOMICIDE_DATA_URL, sheet_name="Sheet1")
 
     records.columns = records.columns.map(str)
     records = records.rename(
@@ -108,6 +95,7 @@ map_view = folium.Map(
     tiles=None,
     zoom_start=10,
     control_scale=True,
+    keyboard=False,
 )
 
 folium.TileLayer(
@@ -118,7 +106,7 @@ folium.TileLayer(
     max_zoom=20,
 ).add_to(map_view)
 
-folium.GeoJson(
+municipalities_layer = folium.GeoJson(
     boundaries,
     name="Municipios",
     style_function=lambda feature: {
@@ -135,29 +123,86 @@ folium.GeoJson(
         if feature["properties"]["mpio_cnmbr"] == selected_municipality
         else 1.5,
     },
-    tooltip=folium.GeoJsonTooltip(
-        fields=["mpio_cnmbr"],
-        aliases=["Municipio"],
-        sticky=False,
+    on_each_feature=folium.utilities.JsCode(
+        """
+        function(feature, layer) {
+            layer.on('click', function(event) {
+                if (window.activeMunicipalityTooltipLayer) {
+                    window.activeMunicipalityTooltipLayer.closeTooltip();
+                    window.activeMunicipalityTooltipLayer.unbindTooltip();
+                }
+
+                var properties = feature.properties;
+                var tooltipHtml = '<div style="' +
+                    'width: 200px;' +
+                    'font-size: 13px;' +
+                    'overflow-wrap: break-word;' +
+                    'line-height: 1.3;' +
+                    'white-space: normal;' +
+                    '">' +
+                    '<div style="font-size: 14px; font-weight: 700; margin-bottom: 6px;">' + properties.mpio_cnmbr + '</div>' +
+                    '<table style="border-collapse: collapse; width: 100%;">' +
+                        '<tr>' +
+                            '<td style="padding: 2px 8px 2px 0;">Registros 2025</td>' +
+                            '<td style="font-weight: 700; padding: 2px 0; text-align: right;">' + properties.registros_2025 + '</td>' +
+                        '</tr>' +
+                        '<tr>' +
+                            '<td style="padding: 2px 8px 2px 0;">Registros 2026</td>' +
+                            '<td style="font-weight: 700; padding: 2px 0; text-align: right;">' + properties.registros_2026 + '</td>' +
+                        '</tr>' +
+                        '<tr>' +
+                            '<td style="padding: 2px 8px 2px 0;">Variación</td>' +
+                            '<td style="font-weight: 700; padding: 2px 0; text-align: right;">' + properties.variacion_2026_2025 + '</td>' +
+                        '</tr>' +
+                    '</table>' +
+                    '<div style="color: #6b7280; font-size: 11px; margin-top: 6px;">Año corrido</div>' +
+                    '</div>';
+
+                layer.bindTooltip(tooltipHtml, {
+                    direction: 'center',
+                    permanent: true,
+                    sticky: false,
+                    opacity: 0.95
+                }).openTooltip(event.latlng);
+
+                window.activeMunicipalityTooltipLayer = layer;
+
+                if (event.originalEvent) {
+                    L.DomEvent.preventDefault(event.originalEvent);
+                    L.DomEvent.stopPropagation(event.originalEvent);
+                }
+
+                return false;
+            });
+        }
+        """
     ),
-    popup=folium.GeoJsonPopup(
-        fields=[
-            "mpio_cnmbr",
-            "registros_2025",
-            "registros_2026",
-            "variacion_2026_2025",
-        ],
-        aliases=[
-            "Municipio",
-            "Registros 2025 (Año corrido)",
-            "Registros 2026 (Año corrido)",
-            "Variación 2026 vs 2025 (Año corrido)",
-        ],
-        labels=True,
-        localize=True,
-        max_width=320,
-    ),
-).add_to(map_view)
+)
+municipalities_layer.add_to(map_view)
+
+for _, municipality in boundaries.iterrows():
+    label_point = municipality.geometry.representative_point()
+    label = escape(municipality["mpio_cnmbr"].title())
+
+    folium.Marker(
+        location=[label_point.y, label_point.x],
+        interactive=False,
+        icon=DivIcon(
+            icon_size=(130, 24),
+            icon_anchor=(65, 12),
+            html=f"""
+            <div style="
+                color: #111827;
+                font-size: 10px;
+                font-weight: 700;
+                pointer-events: none;
+                text-align: center;
+                text-shadow: 0 1px 2px white, 0 -1px 2px white, 1px 0 2px white, -1px 0 2px white;
+                white-space: nowrap;
+            ">{label}</div>
+            """,
+        ),
+    ).add_to(map_view)
 
 map_view.fit_bounds([[min_y, min_x], [max_y, max_x]])
 
