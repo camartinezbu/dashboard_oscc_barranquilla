@@ -1,1 +1,6 @@
 streamlit
+geopandas
+pandas
+openpyxl
+folium
+streamlit-folium
