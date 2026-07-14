@@ -1,4 +1,5 @@
 streamlit
+altair
 geopandas
 pandas
 openpyxl

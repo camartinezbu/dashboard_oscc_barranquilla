@@ -1,6 +1,7 @@
 from pathlib import Path
 from html import escape
 
+import altair as alt
 import folium
 import geopandas as gpd
 import pandas as pd
@@ -15,19 +16,46 @@ HOMICIDE_DATA_URL = "https://docs.google.com/spreadsheets/d/1xU94rJdPjOC6vtsk-Dj
 ALCALDIA_LOGO_PATH = Path("assets/logo_alcaldia_barranquilla.svg")
 GOBERNACION_LOGO_PATH = Path("assets/logo_gobernacion_atlantico.png")
 LAYER_NAME = "mgn_adm_mpio_grafico"
-MAP_HEIGHT = 820
+MAP_HEIGHT = 650
 LOGO_WIDTH = 180
+DECREASE_COLOR = "#15803d"
+NEUTRAL_COLOR = "#f3f4f6"
+INCREASE_COLOR = "#dc2626"
 
 
 st.set_page_config(page_title=TITLE, layout="wide")
 
-st.header(TITLE)
-
-logo_left, logo_right, _ = st.columns([1, 1, 4], vertical_alignment="center")
+logo_left, title_column, logo_right = st.columns([1, 4, 1], vertical_alignment="center")
 with logo_left:
     st.image(ALCALDIA_LOGO_PATH, width=LOGO_WIDTH)
+with title_column:
+    st.title(TITLE)
+    st.caption("Comparativo año corrido 2025 vs. 2026 por municipio")
 with logo_right:
     st.image(GOBERNACION_LOGO_PATH, width=LOGO_WIDTH)
+
+
+def interpolate_color(start: str, end: str, ratio: float) -> str:
+    ratio = max(0, min(1, ratio))
+    start_rgb = tuple(int(start[index : index + 2], 16) for index in (1, 3, 5))
+    end_rgb = tuple(int(end[index : index + 2], 16) for index in (1, 3, 5))
+    rgb = tuple(
+        round(start_channel + (end_channel - start_channel) * ratio)
+        for start_channel, end_channel in zip(start_rgb, end_rgb)
+    )
+
+    return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
+
+
+def variation_color(delta: int, max_abs_delta: int) -> str:
+    if max_abs_delta == 0 or delta == 0:
+        return NEUTRAL_COLOR
+
+    intensity = abs(delta) / max_abs_delta
+    if delta < 0:
+        return interpolate_color(NEUTRAL_COLOR, DECREASE_COLOR, intensity)
+
+    return interpolate_color(NEUTRAL_COLOR, INCREASE_COLOR, intensity)
 
 
 @st.cache_data(ttl=600)
@@ -60,7 +88,15 @@ def load_boundaries() -> gpd.GeoDataFrame:
     )
     boundaries["registros_2025"] = boundaries["registros_2025"].fillna(0).astype(int)
     boundaries["registros_2026"] = boundaries["registros_2026"].fillna(0).astype(int)
+    boundaries["diferencia_2026_2025"] = (
+        boundaries["registros_2026"] - boundaries["registros_2025"]
+    )
     boundaries["variacion_2026_2025"] = boundaries.apply(format_variation, axis=1)
+
+    max_abs_delta = boundaries["diferencia_2026_2025"].abs().max()
+    boundaries["color_variacion"] = boundaries["diferencia_2026_2025"].apply(
+        lambda delta: variation_color(delta, max_abs_delta)
+    )
 
     return boundaries
 
@@ -79,14 +115,45 @@ def format_variation(row: pd.Series) -> str:
 
 
 boundaries = load_boundaries()
-selected_municipality = st.selectbox(
-    "Localizar municipio",
-    sorted(boundaries["mpio_cnmbr"].unique()),
-    index=None,
-    placeholder="Seleccione un municipio...",
-    format_func=str.title,
-    help="Seleccione un municipio para resaltarlo en el mapa.",
-)
+
+total_2025 = int(boundaries["registros_2025"].sum())
+total_2026 = int(boundaries["registros_2026"].sum())
+total_delta = total_2026 - total_2025
+if total_2025 == 0 and total_2026 > 0:
+    total_variation = "Nuevo registro"
+elif total_2025 == 0:
+    total_variation = "0%"
+else:
+    total_variation = f"{((total_2026 - total_2025) / total_2025) * 100:.1f}%"
+
+metric_2025, metric_2026, metric_delta, metric_variation = st.columns(4)
+metric_2025.metric("Homicidios 2025", total_2025)
+metric_2026.metric("Homicidios 2026", total_2026)
+metric_delta.metric("Cambio absoluto", total_delta)
+metric_variation.metric("Variación", total_variation)
+
+selector_column, legend_column = st.columns([2, 3], vertical_alignment="bottom")
+with selector_column:
+    selected_municipality = st.selectbox(
+        "Localizar municipio",
+        sorted(boundaries["mpio_cnmbr"].unique()),
+        index=None,
+        placeholder="Seleccione un municipio...",
+        format_func=str.title,
+        help="Seleccione un municipio para resaltarlo en el mapa.",
+    )
+with legend_column:
+    st.markdown(
+        f"""
+        <div style="font-size: 0.9rem; margin-bottom: 0.45rem;">Cambio 2026 vs. 2025</div>
+        <div style="height: 12px; border-radius: 999px; background: linear-gradient(90deg, {DECREASE_COLOR}, {NEUTRAL_COLOR}, {INCREASE_COLOR}); border: 1px solid #d1d5db;"></div>
+        <div style="display: flex; justify-content: space-between; color: #4b5563; font-size: 0.78rem; margin-top: 0.2rem;">
+            <span>Bajó</span><span>Sin cambio</span><span>Subió</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
 min_x, min_y, max_x, max_y = boundaries.total_bounds
 center = [(min_y + max_y) / 2, (min_x + max_x) / 2]
 
@@ -110,18 +177,14 @@ municipalities_layer = folium.GeoJson(
     boundaries,
     name="Municipios",
     style_function=lambda feature: {
-        "color": "#15803d"
+        "color": "#111827"
         if feature["properties"]["mpio_cnmbr"] == selected_municipality
-        else "#1d4ed8",
-        "fillColor": "#22c55e"
-        if feature["properties"]["mpio_cnmbr"] == selected_municipality
-        else "#3b82f6",
-        "fillOpacity": 0.55
-        if feature["properties"]["mpio_cnmbr"] == selected_municipality
-        else 0.25,
+        else "#6b7280",
+        "fillColor": feature["properties"]["color_variacion"],
+        "fillOpacity": 0.72,
         "weight": 4
         if feature["properties"]["mpio_cnmbr"] == selected_municipality
-        else 1.5,
+        else 1.2,
     },
     on_each_feature=folium.utilities.JsCode(
         """
@@ -206,6 +269,7 @@ for _, municipality in boundaries.iterrows():
 
 map_view.fit_bounds([[min_y, min_x], [max_y, max_x]])
 
+st.subheader("Mapa de variación municipal")
 st_folium(
     map_view,
     height=MAP_HEIGHT,
@@ -213,9 +277,47 @@ st_folium(
     returned_objects=[],
 )
 
-st.markdown(
-    "<p style='text-align: center;'>Fuente: Elaboración Observatorio de Seguridad y "
-    "Convivencia Ciudadana con base en información reportada por autoridades de "
-    "Seguridad.</p>",
-    unsafe_allow_html=True,
+st.subheader("Municipios que explican el cambio")
+chart_data = boundaries[
+    [
+        "mpio_cnmbr",
+        "registros_2025",
+        "registros_2026",
+        "diferencia_2026_2025",
+        "color_variacion",
+    ]
+].copy()
+chart_data["municipio"] = chart_data["mpio_cnmbr"].str.title()
+chart_data = chart_data.sort_values("diferencia_2026_2025", ascending=False)
+municipality_order = chart_data["municipio"].tolist()
+
+bars = (
+    alt.Chart(chart_data)
+    .mark_bar(cornerRadiusEnd=3)
+    .encode(
+        x=alt.X(
+            "diferencia_2026_2025:Q",
+            title="Cambio absoluto de homicidios",
+            axis=alt.Axis(grid=True),
+        ),
+        y=alt.Y("municipio:N", sort=municipality_order, title=None),
+        color=alt.Color("color_variacion:N", scale=None, legend=None),
+        tooltip=[
+            alt.Tooltip("municipio:N", title="Municipio"),
+            alt.Tooltip("registros_2025:Q", title="Registros 2025"),
+            alt.Tooltip("registros_2026:Q", title="Registros 2026"),
+            alt.Tooltip("diferencia_2026_2025:Q", title="Cambio absoluto"),
+        ],
+    )
+    .properties(height=max(320, len(chart_data) * 22))
+)
+
+zero_line = alt.Chart(pd.DataFrame({"x": [0]})).mark_rule(color="#374151").encode(x="x:Q")
+change_chart = bars + zero_line
+
+st.altair_chart(change_chart, width="stretch")
+
+st.caption(
+    "Fuente: Elaboración Observatorio de Seguridad y Convivencia Ciudadana con base "
+    "en información reportada por autoridades de Seguridad."
 )
